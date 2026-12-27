@@ -1,57 +1,208 @@
 package io.github.abdurazaaqmohammed.feature.apk;
 
-import android.content.Context;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
-import android.widget.Toast;
-import java.io.File;
-import jadx.api.JadxArgs;
-import jadx.api.JadxDecompiler;
+import android.Manifest;
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.*;
+import android.content.pm.*;
+import android.os.*;
+import android.widget.*;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.app.*;
+import androidx.core.content.ContextCompat;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
+import io.github.abdurazaaqmohammed.MPManager.R;
+import jadx.api.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
 
 public final class SwbExportAction {
+    private static final String PAUSE = "swb.PAUSE", CANCEL = "swb.CANCEL", CHANNEL = "swb";
+    private static final int ID = 7601;
+    private static boolean running;
+
     public static void start(Context context, File apk) {
-        Context app = context.getApplicationContext();
-        Handler ui = new Handler(Looper.getMainLooper());
-        Toast.makeText(app, "جاري التحويل... ماتقفلش التطبيق", Toast.LENGTH_LONG).show();
-        new Thread(() -> {
+        if (running) { Toast.makeText(context, "فيه تحويل شغال بالفعل", Toast.LENGTH_SHORT).show(); return; }
+        running = true;
+        if (Build.VERSION.SDK_INT >= 33 && context instanceof Activity
+                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions((Activity) context, new String[]{Manifest.permission.POST_NOTIFICATIONS}, ID);
+        }
+        new Job(context, apk).begin();
+    }
+
+    private static final class Job {
+        final Context ctx, app;
+        final File apk;
+        final Handler ui = new Handler(Looper.getMainLooper());
+        final ArrayDeque<String> log = new ArrayDeque<>();
+        volatile boolean paused, cancelled, hidden;
+        String status = "جاري تحميل الـ APK...";
+        int done, total;
+        AlertDialog dialog;
+        TextView text;
+        LinearProgressIndicator bar;
+        BroadcastReceiver receiver;
+
+        Job(Context c, File f) { ctx = c; app = c.getApplicationContext(); apk = f; }
+
+        void begin() {
+            LinearLayout box = new LinearLayout(ctx);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int p = (int) (20 * ctx.getResources().getDisplayMetrics().density);
+            box.setPadding(p, p / 2, p, 0);
+            bar = new LinearProgressIndicator(ctx);
+            text = new TextView(ctx);
+            ScrollView scroll = new ScrollView(ctx);
+            scroll.addView(text);
+            box.addView(bar);
+            box.addView(scroll, new LinearLayout.LayoutParams(-1, p * 12));
+            dialog = new MaterialAlertDialogBuilder(ctx).setTitle("تحويل لمشروع سكتشوير")
+                    .setView(box).setCancelable(false)
+                    .setNeutralButton("إيقاف مؤقت", null)
+                    .setNegativeButton("إلغاء", null)
+                    .setPositiveButton("إخفاء", null).create();
+            dialog.show();
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> togglePause());
+            dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v -> cancel());
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
+                hidden = true;
+                dialog.dismiss();
+            });
+
+            NotificationManagerCompat.from(app).createNotificationChannel(
+                    new NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
+                            .setName("Sketchware export").build());
+            receiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    if (PAUSE.equals(i.getAction())) togglePause(); else cancel();
+                }
+            };
+            IntentFilter filter = new IntentFilter(PAUSE);
+            filter.addAction(CANCEL);
+            ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+            refresh();
+            new Thread(this::work).start();
+        }
+
+        void togglePause() {
+            paused = !paused;
+            refresh();
+        }
+
+        void cancel() {
+            cancelled = true;
+            status = "جاري الإلغاء...";
+            refresh();
+        }
+
+        void check() throws InterruptedException {
+            while (paused && !cancelled) Thread.sleep(200);
+            if (cancelled) throw new InterruptedException();
+        }
+
+        void refresh() {
+            String line = status + (total > 0 ? "  " + done + "/" + total : "") + (paused ? " (متوقف)" : "");
+            if (!hidden) {
+                StringBuilder s = new StringBuilder(line).append("\n\n");
+                synchronized (log) { for (String n : log) s.append(n).append('\n'); }
+                text.setText(s);
+                if (total > 0) { bar.setMax(total); bar.setProgressCompat(done, false); }
+                dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setText(paused ? "استئناف" : "إيقاف مؤقت");
+            }
+            notify(new NotificationCompat.Builder(app, CHANNEL)
+                    .setContentText(line).setOngoing(true)
+                    .setProgress(total, done, total == 0)
+                    .addAction(0, paused ? "استئناف" : "إيقاف مؤقت", action(PAUSE))
+                    .addAction(0, "إلغاء", action(CANCEL)));
+        }
+
+        PendingIntent action(String name) {
+            return PendingIntent.getBroadcast(app, 0, new Intent(name).setPackage(app.getPackageName()),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        }
+
+        void notify(NotificationCompat.Builder b) {
+            b.setSmallIcon(R.drawable.code_24px).setContentTitle("تحويل لمشروع سكتشوير").setOnlyAlertOnce(true);
+            try { NotificationManagerCompat.from(app).notify(ID, b.build()); }
+            catch (SecurityException ignored) {}
+        }
+
+        void work() {
             File tmp = new File(app.getCacheDir(), "swb_" + System.currentTimeMillis());
+            File out = null;
             String msg;
             try {
                 PackageManager pm = app.getPackageManager();
                 PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), 0);
-                if (info == null) throw new Exception("مقدرتش أقرا الـ APK");
-                info.applicationInfo.sourceDir = apk.getPath();
-                info.applicationInfo.publicSourceDir = apk.getPath();
+                if (info == null) throw new IOException("مقدرتش أقرا الـ APK");
+                info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk.getPath();
                 String name = pm.getApplicationLabel(info.applicationInfo).toString();
 
                 JadxArgs args = new JadxArgs();
                 args.setInputFile(apk);
                 args.setOutDir(tmp);
                 args.setThreadsCount(1);
-                int errors;
+                int errors = 0;
                 try (JadxDecompiler jadx = new JadxDecompiler(args)) {
                     jadx.load();
-                    jadx.save();
-                    errors = jadx.getErrorsCount();
+                    List<JavaClass> classes = jadx.getClasses();
+                    ui.post(() -> { total = classes.size(); status = "فك الكلاسات"; refresh(); });
+                    long last = 0;
+                    int count = 0;
+                    for (JavaClass cls : classes) {
+                        check();
+                        String cn = cls.getFullName();
+                        try {
+                            File f = new File(tmp, "sources/" + cn.replace('.', '/') + ".java");
+                            f.getParentFile().mkdirs();
+                            Files.write(f.toPath(), cls.getCode().getBytes(StandardCharsets.UTF_8));
+                        } catch (Exception | StackOverflowError e) {
+                            errors++;
+                        }
+                        cls.unload();
+                        synchronized (log) { log.addFirst(cn); if (log.size() > 100) log.removeLast(); }
+                        int n = ++count;
+                        if (System.currentTimeMillis() - last > 500 || n == classes.size()) {
+                            last = System.currentTimeMillis();
+                            ui.post(() -> { done = n; refresh(); });
+                        }
+                    }
+                    check();
+                    ui.post(() -> { status = "فك الموارد"; refresh(); });
+                    jadx.saveResources();
                 }
-
-                File out = new File(Environment.getExternalStoragePublicDirectory(
-                        Environment.DIRECTORY_DOWNLOADS), info.packageName + ".swb");
+                check();
+                ui.post(() -> { status = "تجميع ملف swb"; refresh(); });
+                out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        info.packageName + "_" + System.currentTimeMillis() + ".swb");
                 SwbExporter.export(name, info.packageName, String.valueOf(info.versionCode),
-                        String.valueOf(info.versionName),
-                        new File(tmp, "sources"), new File(tmp, "resources"), out);
-                msg = "تم: " + out.getPath() + " (أخطاء الفك: " + errors + ")";
+                        String.valueOf(info.versionName), new File(tmp, "sources"), new File(tmp, "resources"), out);
+                check();
+                msg = "تم: " + out.getName() + " (أخطاء: " + errors + ")";
+            } catch (InterruptedException e) {
+                if (out != null) out.delete();
+                msg = "اتلغى التحويل";
             } catch (Throwable e) {
+                if (out != null) out.delete();
                 msg = "فشل التحويل: " + e;
             } finally {
                 delete(tmp);
             }
             String result = msg;
-            ui.post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
-        }).start();
+            ui.post(() -> finish(result));
+        }
+
+        void finish(String msg) {
+            running = false;
+            app.unregisterReceiver(receiver);
+            if (dialog.isShowing() && !((Activity) ctx).isDestroyed()) dialog.dismiss();
+            notify(new NotificationCompat.Builder(app, CHANNEL).setContentText(msg).setAutoCancel(true));
+            Toast.makeText(app, msg, Toast.LENGTH_LONG).show();
+        }
     }
 
     private static void delete(File f) {
