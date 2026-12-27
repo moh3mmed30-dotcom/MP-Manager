@@ -14,7 +14,8 @@ public class SwbExporter {
             .put("my_app_name", name).put("my_sc_pkg_name", pkg)
             .put("sc_ver_code", verCode).put("sc_ver_name", verName)
             .put("sketchware_ver", 150).put("custom_icon", false).toString();
-        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out))) {
+        try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out), 1 << 20))) {
+            zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
             put(zip, "project", encrypt(project.getBytes("UTF-8")));
             for (String f : new String[]{"file", "view", "logic", "library", "resource"})
                 put(zip, "data/" + f, encrypt(new byte[0]));
@@ -28,12 +29,19 @@ public class SwbExporter {
         if (files == null) return;
         for (File f : files) {
             if (f.isDirectory()) { addDir(zip, f, prefix + f.getName() + "/"); continue; }
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            byte[] key = "sketchwaresecure".getBytes("UTF-8");
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(key));
+            zip.putNextEntry(new ZipEntry(prefix + f.getName()));
             try (InputStream in = new FileInputStream(f)) {
-                byte[] buf = new byte[8192];
-                for (int n; (n = in.read(buf)) > 0; ) data.write(buf, 0, n);
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    byte[] part = c.update(buf, 0, n);
+                    if (part != null) zip.write(part);
+                }
             }
-            put(zip, prefix + f.getName(), encrypt(data.toByteArray()));
+            zip.write(c.doFinal());
+            zip.closeEntry();
         }
     }
 

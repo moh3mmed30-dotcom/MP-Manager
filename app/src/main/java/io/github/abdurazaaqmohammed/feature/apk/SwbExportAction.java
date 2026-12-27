@@ -145,32 +145,49 @@ public final class SwbExportAction {
                 JadxArgs args = new JadxArgs();
                 args.setInputFile(apk);
                 args.setOutDir(tmp);
-                args.setThreadsCount(1);
+                args.setThreadsCount(Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
+                args.setShowInconsistentCode(true);
+                args.setCodeCache(jadx.api.impl.NoOpCodeCache.INSTANCE);
                 int errors = 0;
                 try (JadxDecompiler jadx = new JadxDecompiler(args)) {
                     jadx.load();
                     List<JavaClass> classes = jadx.getClasses();
                     ui.post(() -> { total = classes.size(); status = "فك الكلاسات"; refresh(); });
-                    long last = 0;
-                    int count = 0;
-                    for (JavaClass cls : classes) {
-                        check();
-                        String cn = cls.getFullName();
-                        try {
-                            File f = new File(tmp, "sources/" + cn.replace('.', '/') + ".java");
-                            f.getParentFile().mkdirs();
-                            Files.write(f.toPath(), cls.getCode().getBytes(StandardCharsets.UTF_8));
-                        } catch (Exception | StackOverflowError e) {
-                            errors++;
+                    int threads = (int) Math.max(1, Math.min(Runtime.getRuntime().availableProcessors() - 1,
+                            Runtime.getRuntime().maxMemory() / (128L << 20)));
+                    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+                    java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger();
+                    java.util.concurrent.atomic.AtomicInteger bad = new java.util.concurrent.atomic.AtomicInteger();
+                    try {
+                        List<java.util.concurrent.Future<?>> jobs = new ArrayList<>();
+                        for (List<JavaClass> batch : jadx.getDecompileScheduler().buildBatches(classes)) {
+                            jobs.add(pool.submit(() -> {
+                                for (JavaClass cls : batch) {
+                                    try { check(); } catch (InterruptedException e) { return null; }
+                                    String cn = cls.getFullName();
+                                    String path = "sources/" + cn.replace('.', '/');
+                                    File f = new File(tmp, path + ".java");
+                                    f.getParentFile().mkdirs();
+                                    try {
+                                        Files.write(f.toPath(), cls.getCode().getBytes(StandardCharsets.UTF_8));
+                                    } catch (Exception | StackOverflowError e) {
+                                        bad.incrementAndGet();
+                                        Files.write(new File(tmp, path + ".smali").toPath(),
+                                                cls.getSmali().getBytes(StandardCharsets.UTF_8));
+                                    }
+                                    synchronized (log) { log.addFirst(cn); if (log.size() > 100) log.removeLast(); }
+                                    int n = count.incrementAndGet();
+                                    if (n % 25 == 0 || n == classes.size()) ui.post(() -> { done = Math.max(done, n); refresh(); });
+                                }
+                                return null;
+                            }));
                         }
-                        cls.unload();
-                        synchronized (log) { log.addFirst(cn); if (log.size() > 100) log.removeLast(); }
-                        int n = ++count;
-                        if (System.currentTimeMillis() - last > 500 || n == classes.size()) {
-                            last = System.currentTimeMillis();
-                            ui.post(() -> { done = n; refresh(); });
-                        }
+                        for (java.util.concurrent.Future<?> j : jobs) j.get();
+                    } finally {
+                        pool.shutdownNow();
+                        pool.awaitTermination(1, java.util.concurrent.TimeUnit.MINUTES);
                     }
+                    errors = bad.get();
                     check();
                     ui.post(() -> { status = "فك الموارد"; refresh(); });
                     jadx.saveResources();
@@ -179,6 +196,8 @@ public final class SwbExportAction {
                 ui.post(() -> { status = "تجميع ملف swb"; refresh(); });
                 out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                         info.packageName + "_" + System.currentTimeMillis() + ".swb");
+                new File(tmp, "resources").mkdirs();
+                Files.copy(apk.toPath(), new File(tmp, "resources/original.apk").toPath());
                 SwbExporter.export(name, info.packageName, String.valueOf(info.versionCode),
                         String.valueOf(info.versionName), new File(tmp, "sources"), new File(tmp, "resources"), out);
                 check();
