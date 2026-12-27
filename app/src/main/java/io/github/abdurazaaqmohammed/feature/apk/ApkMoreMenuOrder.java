@@ -41,6 +41,7 @@ public final class ApkMoreMenuOrder {
     public static final String FRIDA = "frida";
     public static final String JIAGU = "jiagu";
     public static final String PRIVACY = "privacy";
+    public static final String SWB = "swb_export";
 
     // AAPT2 resource optimization is its own entry; the Decompile entry's
     // engine chooser offers REAndroid vs AAPT2 resource decoding. The
@@ -50,7 +51,7 @@ public final class ApkMoreMenuOrder {
             SIGN, OPT, AAPT2_OPT, DECOMPILE, JADX_JAVA, REFACTOR, PROTECT, CLONE,
             ADD_TOAST, REMOVE_TOASTS, LOG_INJECT, SIG_HEALTH,
             QUICK_EDIT, MANIFEST_TOGGLES, HARDEN, PERMISSIONS, XPOSED_PATCH, MULTIPLEX,
-            IL2CPP, PATCH_LIBS, FLUTTER, FRIDA, JIAGU, PRIVACY
+            IL2CPP, PATCH_LIBS, FLUTTER, FRIDA, JIAGU, PRIVACY, SWB
     };
 
     public record MenuItem(String id, String label) {}
@@ -154,6 +155,7 @@ public final class ApkMoreMenuOrder {
             case FRIDA: return context.getString(R.string.frida_gadget);
             case JIAGU: return context.getString(R.string.jiagu_unpack);
             case PRIVACY: return context.getString(R.string.privacy_audit_title);
+            case SWB: return context.getString(R.string.swb_export);
             default: {
                 for (ApkMoreAction ext : ExtensionRegistry.apkActions()) {
                     if (ext != null && id.equals(ext.id())) {
@@ -197,6 +199,7 @@ public final class ApkMoreMenuOrder {
             case FRIDA: return R.drawable.terminal_24px;
             case JIAGU: return R.drawable.terminal_24px;
             case PRIVACY: return R.drawable.ic_shield_24;
+            case SWB: return R.drawable.code_24px;
             default: return R.drawable.baseline_info_24;
         }
     }
