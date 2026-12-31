@@ -151,7 +151,8 @@ public final class SwbExportAction {
                 int errors = 0;
                 try (JadxDecompiler jadx = new JadxDecompiler(args)) {
                     jadx.load();
-                    List<JavaClass> classes = jadx.getClasses();
+                    List<JavaClass> classes = new ArrayList<>(jadx.getClasses());
+                    classes.removeIf(c -> c.getFullName().matches("(android|androidx|kotlin|kotlinx|java|javax|okhttp3|okio|com\\.google|com\\.android|com\\.squareup|com\\.bumptech|org\\.(intellij|jetbrains|apache)|io\\.agora)\\..*"));
                     ui.post(() -> { total = classes.size(); status = "فك الكلاسات"; refresh(); });
                     int threads = (int) Math.max(1, Math.min(Runtime.getRuntime().availableProcessors() - 1,
                             Runtime.getRuntime().maxMemory() / (128L << 20)));
